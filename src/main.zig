@@ -2,10 +2,12 @@ const std = @import("std");
 const elf = @cImport(
     @cInclude("elf.h"),
 );
-const x86 = @import ("x86.zig");
+const x86 = @import("x86.zig");
+
+const HeaderTable = struct {};
 
 pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
-    const aout = try std.fs.cwd().createFile(path, .{} );
+    const aout = try std.fs.cwd().createFile(path, .{});
 
     const p_hdr_table = &[_]elf.Elf64_Phdr{
         // .{
@@ -21,7 +23,7 @@ pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
     };
 
     const sym_str_tab = "\x00" ++
-        ".text\x00" ++
+        "progbits\x00" ++
         "_start\x00" ++
         "\x00";
     const sh_str_tab = "\x00" ++
@@ -37,7 +39,27 @@ pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
     const text_name_idx = std.mem.indexOf(u8, sh_str_tab, ".text");
 
     const sym_str_tab_sz: u32 = @intCast(sym_str_tab.len);
+    const text_sec_sym_name_idx = std.mem.indexOf(u8, sym_str_tab, "progbits");
     const start_name_idx = std.mem.indexOf(u8, sym_str_tab, "_start");
+    const sym_tab = [_]elf.Elf64_Sym{
+        .{},
+        .{
+            .st_name = @intCast(text_sec_sym_name_idx.?),
+            .st_info = elf.STT_SECTION,
+            .st_other = elf.STV_DEFAULT,
+            .st_shndx = 4, // .text
+            .st_value = 0,
+            .st_size = 0,
+        },
+        .{
+            .st_name = @intCast(start_name_idx.?),
+            .st_info = (elf.STT_FUNC & 0xf) + (elf.STB_GLOBAL << 4),
+            .st_other = elf.STV_DEFAULT,
+            .st_shndx = 4, // .text
+            .st_value = 0,
+            .st_size = 0,
+        },
+    };
 
     // $ man 5 elf
     // ...
@@ -75,26 +97,6 @@ pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
         .sh_entsize = 0,
     };
 
-    const sym_tab = [_]elf.Elf64_Sym{
-        .{},
-        .{
-            .st_name = @intCast(text_name_idx.?),
-            .st_info = elf.STT_SECTION,
-            .st_other = elf.STV_DEFAULT,
-            .st_shndx = 4, // .text
-            .st_value = 0,
-            .st_size = 0,
-        },
-        .{
-            .st_name = @intCast(start_name_idx.?),
-            .st_info = (elf.STT_FUNC & 0xf) + (elf.STB_GLOBAL << 4),
-            .st_other = elf.STV_DEFAULT,
-            .st_shndx = 4, // .text
-            .st_value = 0,
-            .st_size = 0,
-        },
-    };
-
     // .symtab
     s_hdr_table[3] = .{
         .sh_name = @intCast(sym_tab_name_idx.?),
@@ -130,17 +132,7 @@ pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
     };
 
     const e_hdr = elf.Elf64_Ehdr{
-        .e_ident = .{
-            elf.ELFMAG0,
-            elf.ELFMAG1,
-            elf.ELFMAG2,
-            elf.ELFMAG3,
-            elf.ELFCLASS64,
-            elf.ELFDATA2LSB,
-            elf.EV_CURRENT,
-            elf.ELFOSABI_SYSV,
-            0, 0, 0, 0, 0, 0, 0, 0
-        },
+        .e_ident = .{ elf.ELFMAG0, elf.ELFMAG1, elf.ELFMAG2, elf.ELFMAG3, elf.ELFCLASS64, elf.ELFDATA2LSB, elf.EV_CURRENT, elf.ELFOSABI_SYSV, 0, 0, 0, 0, 0, 0, 0, 0 },
         .e_type = elf.ET_REL,
         .e_machine = elf.EM_X86_64,
         .e_entry = prog_start,
@@ -169,33 +161,15 @@ pub fn write_program(path: []const u8, program: []const x86.Instruction) !void {
 }
 
 pub fn main() !u8 {
-    var i = x86.ADD_AL_IMM8;
-    i.immediate.?.byte = 42;
+    const add = x86.ADD_AL_IMM8.new(.{ .byte = 42 });
+    const mov_rax = x86.MOV_RM64_IMM64.new_reg(.{ .dword = 0x3c }, .ax);
+    const mov_rdi = x86.MOV_RM64_IMM64.new_reg(.{ .dword = 0x11 }, .di);
+
     try write_program("foo.o", &[_]x86.Instruction{
-        i,
-        .{
-            .prefix = @bitCast(x86.REX{.w = 1}),
-            .opcode = &[_]u8{ 0xC7 },
-            .mod = .{
-                .mod = 0b11,
-                .reg_opcode = 0b000,
-                .rm = 0b000, // RAX
-            },
-            .immediate = .{ .dword = 0x3c }, // exit
-        },
-        .{
-            .prefix = @bitCast(x86.REX{.w = 1}),
-            .opcode = &[_]u8{ 0xC7 },
-            .mod = .{
-                .mod = 0b11,
-                .reg_opcode = 0b000,
-                .rm = 0b111, // RDI
-            },
-            .immediate = .{ .dword = 115 },
-        },
-        .{
-            .opcode = &[_]u8{ 0x0F, 0x05 }, // syscall
-        },
+        add,
+        mov_rax,
+        mov_rdi,
+        x86.SYSCALL,
     });
     return 0;
 }
